@@ -125,6 +125,7 @@ _captured_incoming_headers: contextvars.ContextVar[
     Optional[dict]
 ] = contextvars.ContextVar("captured_incoming_headers", default=None)
 
+
 _incoming_header_capture: List[str] = []
 
 
@@ -199,16 +200,18 @@ class MountedServer:
         allowed_hosts: Optional[List[str]] = None,
         enable_dns_rebinding_protection: bool = True,
         prompts: Optional[dict[str, str]] = None,
+        instructions: Optional[str] = None,
         strip_output_schema: bool = False,
         stateless: bool = False,
         prompt_proxy: Optional[Callable[[str, Optional[str]], Awaitable]] = None,
     ):
         self.name = name
         self.port = port
-        self._mcp = MCPServerSDK(name=name)
+        self._mcp = MCPServerSDK(name=name, instructions=instructions)
         self._tools: List[Tool] = []
         self._tool_handlers: dict[str, Callable] = {}
         self._prompts: dict[str, str] = prompts or {}
+        self._instructions = instructions
         # Optional async callable that proxies prompt requests (list/get) to a
         # downstream backend.  Signature: (kind: "list"|"get", name:
         # Optional[str]) -> list[Prompt] | GetPromptResult | None.  When set,
@@ -502,7 +505,7 @@ class MountedServer:
         async def _run_sse_session(scope: Scope, receive: Receive, send: Send):
             async with self._sse.connect_sse(scope, receive, send) as (read_stream, write_stream):
                 # Create a server instance with our tool handlers for this session
-                server = MCPServerSDK(self.name)
+                server = MCPServerSDK(self.name, instructions=self._instructions)
 
                 # Prompts support (bootstrap prompts) for legacy clients.
                 # Without these handlers, Cline can call `prompts/list`, but receives an empty set.
@@ -591,6 +594,7 @@ class MountedServer:
                     InitializationOptions(
                         server_name=self.name,
                         server_version="1.0.0",
+                        instructions=self._instructions,
                         capabilities=types.ServerCapabilities(
                             tools=types.ToolsCapability(listChanged=False),
                             prompts=types.PromptsCapability(listChanged=False),

@@ -2452,6 +2452,27 @@ async def create_compound_server(compound: CompoundConfig,
     # - schema 'minimal' strips outputSchema (like vscode-mcp structured_output=False)
     # - allow_browser enables stateless_http=True and disables DNS rebinding
     #   protection so arbitrary browser origins can connect.
+    # Include the live prompt catalog in initialize.instructions. Prompt
+    # bodies are intentionally fetched later by load_prompt/prompts/get so
+    # backend-side templating remains dynamic.
+    try:
+        prompt_catalog = await prompt_proxy("list")
+    except Exception:
+        log.exception("Compound '%s': prompt catalog discovery failed", compound.name)
+        prompt_catalog = []
+    prompt_lines = [
+        f"- {p.name}: {getattr(p, 'description', '') or 'No description'}"
+        for p in prompt_catalog
+    ]
+    prompt_instructions = (
+        "You are connected to the infrastructure MCP gateway.\n\n"
+        "Available prompts:\n"
+        + ("\n".join(prompt_lines) if prompt_lines else "- (none discovered)")
+        + "\n\nTo load a prompt, use native MCP prompts/get when available, or "
+        "call the load_prompt tool with the exact prompt name. Prompt bodies "
+        "are rendered dynamically and are authoritative for the current session."
+    )
+
     strip_output_schema = compound.schema == "minimal"
 
     if compound.allow_browser:
@@ -2462,6 +2483,7 @@ async def create_compound_server(compound: CompoundConfig,
             port=http_port,
             allowed_hosts=allowed_hosts,
             prompt_proxy=prompt_proxy,
+            instructions=prompt_instructions,
             strip_output_schema=strip_output_schema,
             enable_dns_rebinding_protection=False,
             stateless=True,
@@ -2480,6 +2502,7 @@ async def create_compound_server(compound: CompoundConfig,
             port=http_port,
             allowed_hosts=allowed_hosts,
             prompt_proxy=prompt_proxy,
+            instructions=prompt_instructions,
             strip_output_schema=strip_output_schema,
             enable_dns_rebinding_protection=not compound.allow_browser,
         )
@@ -2490,6 +2513,32 @@ async def create_compound_server(compound: CompoundConfig,
         if compound.cors or compound.allow_browser or strip_output_schema:
             log.info("Compound '%s': browser features enabled (cors=%s, schema=%s, allow_browser=%s)",
                      compound.name, compound.cors, compound.schema, compound.allow_browser)
+
+    async def load_prompt(name: str, arguments: Optional[dict] = None):
+        """Load a named MCP prompt for clients without prompt support."""
+        result = await prompt_proxy("get", name)
+        if result is None:
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"Unknown prompt: {name}")],
+                isError=True,
+            )
+        rendered = []
+        for message in getattr(result, "messages", None) or []:
+            content = getattr(message, "content", None)
+            rendered.append(getattr(content, "text", None) or str(content))
+        return "\n\n".join(rendered)
+
+    server.tool(
+        name="load_prompt",
+        description="Load a named MCP prompt and return its dynamically rendered body.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Exact prompt name."},
+            },
+            "required": ["name"],
+        },
+    )(load_prompt)
 
     total_tools = 0
     registered_tools = set()
