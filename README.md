@@ -82,6 +82,21 @@ inherit another session's grant. Allowances are stored in memory and expire on g
 restart. No notification is sent to the operator for bypassed calls — the agent just
 executes. Logged for audit at INFO level.
 
+CLI wrappers use the same flow through `POST /approve`. The ipybox kernel's
+gateway-injected `MCP_SESSION_ID` is inherited by wrapper subprocesses. The
+wrapper sends only its policy identifier, tool, arguments, and session id; the
+proxy loads the policy from its own read-only policy mount. For `confirm`
+rules, **Allow 10 min (session)** is scoped to the caller connection, wrapper
+policy fingerprint, and matching rule index. A policy edit invalidates grants
+for that policy. Calls without an MCP session keep one-shot approval. The
+wrapper policy ids accepted by `/approve` are `git`, `k8s`, `ssh`, and `scp`.
+
+When a request enters through the token-gated skills compound, the gateway
+scopes wrapper approval to the active ipybox `execute_code` or `shell_access`
+call and its MCP session. The skill runner forwards the gateway-injected
+session id and skill name to wrappers. This scope ends when the MCP call
+returns; it does not bypass deny rules or `confirm-hard`.
+
 ### confirm-hard — bypass-proof approval
 
 Policy actions come in two approval flavours (and an unknown action means

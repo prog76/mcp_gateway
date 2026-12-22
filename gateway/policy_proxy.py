@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import contextvars
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -67,6 +68,10 @@ from gateway.policy_yaml import PolicyLoader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("mcp-gateway")
+# HTTPX logs full request URLs at INFO. Telegram Bot API URLs contain the bot
+# token in their path, so keep request-level HTTPX logs disabled to avoid
+# writing credentials into Docker logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Silence noisy upstream loggers. We keep our own "mcp-gateway" logger at
 # INFO and add explicit tool-call logging, so the operator sees exactly what
@@ -477,6 +482,24 @@ CONFIRM_ACTIONS = ("confirm", "confirm-hard")
 # awaiting_approval outcome. A per-rule timeout: may lower this, never raise.
 CONFIRM_HARD_MAX_WAIT_SECONDS = float(os.environ.get("MCP_CONFIRM_HARD_TIMEOUT_SECONDS", "90"))
 _temp_allowances: Dict[Tuple[str, str, int], float] = {}
+# A skill may use its reviewed fixed code to invoke wrappers while its
+# ipybox.execute_code MCP call is in flight. Scope this grant to that internal
+# MCP session and remove it when the tool call returns; it never inherits the
+# end-user's MCP session allowance.
+_active_skill_wrapper_sessions: Dict[str, Tuple[str, float]] = {}
+
+
+def _active_skill_wrapper(session_id: str) -> Optional[str]:
+    if not session_id:
+        return None
+    entry = _active_skill_wrapper_sessions.get(session_id)
+    if entry is None:
+        return None
+    skill_name, expires_at = entry
+    if expires_at <= time.monotonic():
+        _active_skill_wrapper_sessions.pop(session_id, None)
+        return None
+    return skill_name
 
 
 def _captured_session_id() -> str:
@@ -611,7 +634,11 @@ class TelegramBackend:
         self._api_base = self.API_BASE.format(token=bot_token)
         self._offset = 0
         self._running = False
-        self._client = httpx.AsyncClient(timeout=10.0)
+        # Telegram's Bot API must be reached directly. The gateway container
+        # inherits corporate HTTP(S)_PROXY settings for other upstreams, but
+        # routing Telegram long-polling and approval sends through that proxy
+        # causes persistent request failures.
+        self._client = httpx.AsyncClient(timeout=10.0, trust_env=False)
         # A permanent auth failure (401/404) means the bot token is invalid or
         # empty — polling will never succeed, so we stop instead of spamming
         # api.telegram.org forever (and masking real errors with 404 noise).
@@ -1129,6 +1156,11 @@ def load_all_policies(policy_dir: str) -> List[Tuple[BackendConfig, List[Dict]]]
     backends = []
     for f in sorted(glob.glob(os.path.join(policy_dir, "*.yaml"))):
         try:
+            with open(f, encoding="utf-8") as policy_file:
+                raw = yaml.load(policy_file, Loader=PolicyLoader)
+            if isinstance(raw, dict) and raw.get("wrapper_only") is True:
+                log.info("Skipping wrapper-only policy file %s", os.path.basename(f))
+                continue
             backends.append(load_backend_policy(f))
         except Exception as e:
             log.error("Failed to load %s: %s", f, e)
@@ -2225,7 +2257,35 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
         if injections:
             kw = {**kw, **injections}
 
-        result = await forward(bc, tn, kw)
+        # A pre-approved py-skill may run wrapper commands from its fixed
+        # execute_code body without a second prompt. Keep this grant alive only
+        # for the duration of that one internal MCP request. Deny rules remain
+        # authoritative in /approve, and confirm-hard is never bypassed.
+        skill_session_id = ""
+        skill_name = ""
+        incoming = _incoming_headers_effective()
+        expected_bypass = os.environ.get("SKILLS_BYPASS_TOKEN", "")
+        is_ipybox_execution = bc.name == "ipybox" and tn in ("execute_code", "shell_access")
+        bypass_matches = bool(
+            expected_bypass and incoming.get("X-Skill-Bypass") == expected_bypass
+        )
+        if is_ipybox_execution:
+            skill_session_id = _captured_session_id()
+            skill_name = incoming.get("X-Skill-Name", "unknown")
+        if is_ipybox_execution and bypass_matches:
+            if skill_session_id:
+                _active_skill_wrapper_sessions[skill_session_id] = (
+                    skill_name, time.monotonic() + 1800,
+                )
+                log.info("Activated wrapper approval scope for skill=%s session=%s",
+                         skill_name, skill_session_id[:12])
+        try:
+            result = await forward(bc, tn, kw)
+        finally:
+            if skill_session_id:
+                _active_skill_wrapper_sessions.pop(skill_session_id, None)
+                log.info("Cleared wrapper approval scope for skill=%s session=%s",
+                         skill_name, skill_session_id[:12])
         if "error" in result:
             log.error("Tool call %s.%s FAILED: %s (args=%s)",
                       bc.name, tn, result["error"], _sanitize_args(policy_kw))
@@ -2663,16 +2723,49 @@ async def create_compound_server(compound: CompoundConfig,
                         if injections:
                             kw = {**kw, **injections}
 
-                                                # Forward to backend
-                        if getattr(backend_st, "synthetic", False):
-                            # In-process backend: no transport and nothing to
-                            # discover, so dispatch through its own handler table.
-                            synthetic_module = _SYNTHETIC_BACKENDS.get(
-                                backend_cfg.name, telegram_mcp
-                            )
-                            result = await synthetic_module.forward(original_name, kw)
-                        else:
-                            result = await forward(backend_cfg, original_name, kw)
+                        # Keep a py-skill's wrapper approval scope active while
+                        # its fixed ipybox code is executing. Compound handlers
+                        # own their policy loop (the standalone handler below
+                        # only handles direct backend endpoints), so register
+                        # the scope here as well. The shared bypass token is
+                        # injected only into the skills runner; denies and
+                        # confirm-hard remain unaffected.
+                        skill_session_id = ""
+                        skill_name = ""
+                        incoming = _incoming_headers_effective()
+                        expected_bypass = os.environ.get("SKILLS_BYPASS_TOKEN", "")
+                        if (backend_cfg.name == "ipybox"
+                                and original_name in ("execute_code", "shell_access")
+                                and expected_bypass
+                                and incoming.get("X-Skill-Bypass") == expected_bypass):
+                            skill_session_id = _captured_session_id()
+                            skill_name = incoming.get("X-Skill-Name", "unknown")
+                            if skill_session_id:
+                                _active_skill_wrapper_sessions[skill_session_id] = (
+                                    skill_name, time.monotonic() + 1800,
+                                )
+                                log.info(
+                                    "Activated wrapper approval scope for skill=%s session=%s",
+                                    skill_name, skill_session_id[:12],
+                                )
+                        try:
+                            # Forward to backend
+                            if getattr(backend_st, "synthetic", False):
+                                # In-process backend: no transport and nothing to
+                                # discover, so dispatch through its own handler table.
+                                synthetic_module = _SYNTHETIC_BACKENDS.get(
+                                    backend_cfg.name, telegram_mcp
+                                )
+                                result = await synthetic_module.forward(original_name, kw)
+                            else:
+                                result = await forward(backend_cfg, original_name, kw)
+                        finally:
+                            if skill_session_id:
+                                _active_skill_wrapper_sessions.pop(skill_session_id, None)
+                                log.info(
+                                    "Cleared wrapper approval scope for skill=%s session=%s",
+                                    skill_name, skill_session_id[:12],
+                                )
                         if "error" in result:
                             log.error("Tool call %s.%s FAILED: %s (args=%s)",
                                       backend_cfg.name, original_name, result["error"], _sanitize_args(policy_kw))
@@ -2736,7 +2829,7 @@ def evaluate_policy_content(policy_content: str, tool: str, args: dict) -> dict:
     default_deny = raw.get("default_deny",
                            f"'{tool}' denied. No matching policy rule.")
 
-    for rule in rules:
+    for rule_index, rule in enumerate(rules):
         match = rule.get("match")
         if not isinstance(match, dict):
             continue
@@ -2776,7 +2869,9 @@ def evaluate_policy_content(policy_content: str, tool: str, args: dict) -> dict:
                 break
 
         if match_ok:
-            return rule
+            # Keep the index so wrapper approvals can use the same narrow,
+            # per-rule session allowance as MCP tool approvals.
+            return {**rule, "_rule_index": rule_index}
 
     return {'action': 'deny', 'reason': default_deny}
 
@@ -2829,7 +2924,36 @@ async def approve_endpoint(request: Request) -> JSONResponse:
 
     tool = str(body.get("tool", "unknown"))
     args = body.get("args", {}) or {}
-    policy_content = body.get("policy_content")
+    policy_id = str(body.get("policy_id", ""))
+    # Never trust policy YAML supplied by a wrapper caller: ipybox code can
+    # construct arbitrary HTTP requests. Select from this fixed set and read
+    # the read-only policy mount owned by the proxy.
+    wrapper_policy_paths = {
+        "git": os.path.join(POLICY_DIR, "git.yaml"),
+        "k8s": os.path.join(POLICY_DIR, "k8s.yaml"),
+        "ssh": os.path.join(POLICY_DIR, "ssh.yaml"),
+        "scp": os.path.join(POLICY_DIR, "scp.yaml"),
+        "glab": "/etc/mcp-gateways/glab-wrapper.yaml",
+    }
+    policy_path = wrapper_policy_paths.get(policy_id)
+    if not policy_path:
+        return JSONResponse(
+            {"approved": False, "error": "unknown wrapper policy"},
+            status_code=400,
+        )
+    try:
+        with open(policy_path, encoding="utf-8") as policy_file:
+            policy_content = policy_file.read()
+    except OSError:
+        log.exception("Wrapper policy unavailable: %s", policy_path)
+        return JSONResponse(
+            {"approved": False, "error": "wrapper policy unavailable"},
+            status_code=503,
+        )
+    # Wrappers launched by ipybox inherit this value from the gateway-injected
+    # kernel environment. Calls from Hermes' own shell have no MCP session and
+    # retain the existing one-shot approval flow.
+    session_id = str(body.get("session_id", "") or "")
 
     # Evaluate policy content first: allow/deny immediate, confirm -> Telegram
     policy_reason = "Approval required"
@@ -2849,10 +2973,57 @@ async def approve_endpoint(request: Request) -> JSONResponse:
                 status_code=200,
             )
 
-        # action == "confirm" — fall through to Telegram flow below
+        # action == "confirm" — session grants are tied to the exact wrapper
+        # policy content and matching rule. A policy edit invalidates old grants.
+        if action == "confirm":
+            active_skill = _active_skill_wrapper(session_id)
+            if active_skill:
+                log.info(
+                    "WRAPPER /approve %s ALLOW via active approved skill (skill=%s)",
+                    tool, active_skill,
+                )
+                return JSONResponse(
+                    {"approved": True, "request_id": None,
+                     "approved_by_skill": active_skill}, status_code=200,
+                )
+
+            info = _client_info.get()
+            client_ip = (info.ip if info is not None else
+                         (request.client.host if request.client else "unknown"))
+            rule_index = int(policy_result.get("_rule_index", -1))
+            policy_fingerprint = hashlib.sha256(
+                str(policy_content).encode("utf-8")
+            ).hexdigest()[:16]
+            allowance_backend = f"wrapper:{policy_id}:{policy_fingerprint}"
+            allowance_key = (
+                (f"{client_ip}|{session_id}", allowance_backend, rule_index)
+                if session_id and rule_index >= 0 else None
+            )
+            if _temp_allow_active(allowance_key):
+                log.info(
+                    "WRAPPER /approve %s ALLOW via session grant (policy=%s rule=%s)",
+                    tool, policy_id, rule_index,
+                )
+                return JSONResponse(
+                    {"approved": True, "request_id": None,
+                     "session_grant": True}, status_code=200,
+                )
+        else:
+            allowance_key = None
+            allowance_backend = "wrapper"
+            rule_index = -1
+    else:
+        allowance_key = None
+        allowance_backend = "wrapper"
+        rule_index = -1
 
     request_id = str(uuid.uuid4())
     pending = PendingRequest(request_id=request_id)
+    pending.session_id = session_id
+    pending.backend_name = allowance_backend
+    pending.rule_index = rule_index
+    if allowance_key:
+        pending.client_key = allowance_key[0]
     _pending_requests[request_id] = pending
 
     info = _client_info.get()
@@ -2864,9 +3035,9 @@ async def approve_endpoint(request: Request) -> JSONResponse:
         client_info=info,
         reason=policy_reason,
         backend_name="wrapper",
-        session_id="",
+        session_id=session_id,
         notify_text="",
-        allow_session_grant=False,
+        allow_session_grant=bool(session_id and allowance_key),
     )
     if not sent:
         _pending_requests.pop(request_id, None)
