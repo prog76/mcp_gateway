@@ -61,6 +61,15 @@ RUN curl -fsSL "https://github.com/kubevirt/kubevirt/releases/download/${VIRTCTL
         -o /usr/local/bin/virtctl && \
     chmod +x /usr/local/bin/virtctl
 
+# GitLab CLI. Update the checksum together with the version.
+ARG GLAB_VERSION=1.139.0
+ARG GLAB_SHA256=29450bcad663009f2d8ba8cd22ecf0898ab57b78e73ec4761bdf3d957665c0ba
+RUN curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.tar.gz" \
+        -o /tmp/glab.tar.gz && \
+    echo "${GLAB_SHA256}  /tmp/glab.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/glab.tar.gz -C /usr/local/bin --strip-components=1 bin/glab && \
+    chmod 0755 /usr/local/bin/glab && rm /tmp/glab.tar.gz
+
 # ------------------------------------------------------------------
 # pexpect — needed for virtctl console interaction via exec backend
 # ------------------------------------------------------------------

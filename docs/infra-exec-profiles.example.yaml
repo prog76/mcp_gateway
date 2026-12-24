@@ -1,0 +1,21 @@
+# Mount a reviewed copy at INFRA_EXEC_PROFILES_FILE in the gateway.
+# env: references are resolved in the gateway process. Never put secrets here.
+ssh:
+  binary_path: /usr/bin/ssh
+  env:
+    HOME: env:INFRA_SSH_HOME
+    INFRA_SSH_USER: env:INFRA_SSH_USER
+    INFRA_SSH_KEY_PATH: env:INFRA_SSH_KEY_PATH
+kubectl:
+  binary_path: /usr/local/bin/kubectl
+  env:
+    KUBECONFIG: env:INFRA_KUBECONFIG
+virtctl:
+  binary_path: /usr/local/bin/virtctl
+  env:
+    KUBECONFIG: env:INFRA_KUBECONFIG
+glab:
+  binary_path: /usr/local/bin/glab
+  env:
+    GITLAB_TOKEN: env:INFRA_GITLAB_TOKEN
+    GITLAB_HOST: env:INFRA_GITLAB_HOST
