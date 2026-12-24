@@ -8,21 +8,29 @@ The feature is off unless `INFRA_EXEC_ENABLED=1`.
 
 1. Mount a reviewed execution profile file and set
    `INFRA_EXEC_PROFILES_FILE` to its path. See
-   `infra-exec-profiles.example.yaml`. Profiles reference gateway environment
-   variables and contain no credential values.
+   `infra-exec-profiles.example.yaml`. The file declares executable paths,
+   argument classifiers, denied options, policy routing, and trusted
+   environment references. It contains no credential values.
 2. Make the configured binaries, SSH identity and known_hosts, Kubernetes
    configuration, and GitLab token available to the gateway. Configure
    `INFRA_GITLAB_HOST` for the intended GitLab instance. The example uses
    glab 1.139.0 installed by the image build.
-3. Keep the existing policy directory mounted. The gateway reads
-   `ssh.yaml`, `k8s.yaml` and the adjacent `glab-wrapper.yaml` on each call.
-   SSH safe patterns and virtctl rules live in `gateway/infra_policy.yaml`.
+3. Keep the existing policy directory mounted. The gateway reads the policy
+   file selected by each external command profile on every call. SSH and
+   virtctl rules can be declared in the profile file itself.
 4. Configure the token-gated skills compound to expose exec. Skill calls
    must call exec_run through that compound for the existing bypass to apply.
 5. Test in staging before enabling the flag on either deployment.
 
 Use the same image tag and profile schema in both deployment Makefiles.
 Record the image digest and previous configuration for rollback.
+
+## Configuration model
+
+Utility names and their command classification are read from the mounted
+profile file. Adding a utility requires an entry containing its executable
+path, argument patterns, policy source, and environment references. The
+gateway code provides the generic matcher and trusted execution path.
 
 ## Verification
 

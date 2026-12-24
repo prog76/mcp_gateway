@@ -1973,15 +1973,16 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
             command = kw.get("command") or []
             if not command or kw.get("binary") != command[0]:
                 return "ACCESS DENIED: binary must match command[0]"
-            if command[0] in infra_commands.BINARIES or os.path.basename(command[0]) in infra_commands.BINARIES:
+            if infra_commands.configured(os.path.basename(command[0])):
                 try:
-                    rule, infra_index, fields = infra_commands.resolve_rule(kw, POLICY_DIR, evaluate_policy_content)
+                    rule, infra_index, fields, profile = infra_commands.resolve_rule(
+                        kw, POLICY_DIR, evaluate_policy_content)
                 except (ValueError, OSError, TypeError, KeyError) as exc:
                     log.warning("Infrastructure command rejected (%s)", type(exc).__name__)
                     return "ACCESS DENIED: invalid command, policy or execution profile"
                 infra_env = rule.pop("inject")["env"]
                 effective_rules = [rule]
-                policy_kw["command"] = infra_commands.redacted_command(command)
+                policy_kw["command"] = infra_commands.redacted_command(command, tool_name, fields, profile)
                 policy_kw.pop("env", None)
                 policy_kw.pop("stdin", None)
                 policy_kw.update(fields)

@@ -1,21 +1,153 @@
-# Mount a reviewed copy at INFRA_EXEC_PROFILES_FILE in the gateway.
-# env: references are resolved in the gateway process. Never put secrets here.
-ssh:
-  binary_path: /usr/bin/ssh
-  env:
-    HOME: env:INFRA_SSH_HOME
-    INFRA_SSH_USER: env:INFRA_SSH_USER
-    INFRA_SSH_KEY_PATH: env:INFRA_SSH_KEY_PATH
-kubectl:
-  binary_path: /usr/local/bin/kubectl
-  env:
-    KUBECONFIG: env:INFRA_KUBECONFIG
-virtctl:
-  binary_path: /usr/local/bin/virtctl
-  env:
-    KUBECONFIG: env:INFRA_KUBECONFIG
-glab:
-  binary_path: /usr/local/bin/glab
-  env:
-    GITLAB_TOKEN: env:INFRA_GITLAB_TOKEN
-    GITLAB_HOST: env:INFRA_GITLAB_HOST
+# Mount this file read-only and set INFRA_EXEC_PROFILES_FILE to its path.
+# This is the source of executable, argv-classification, and policy-routing
+# configuration. Secret values remain in gateway environment variables.
+commands:
+  ssh:
+    binary_path: /usr/bin/ssh
+    execution: ssh_remote
+    policy_file: ssh.yaml
+    host_pattern: '[A-Za-z0-9][A-Za-z0-9._:-]*'
+    sudo_prefix: sudo
+    reject_remote_binaries: [sh, bash, zsh, dash, ksh, fish, csh, tcsh, env,
+      busybox, timeout, nice, stdbuf, xargs, perl, ruby, node, php, lua, awk,
+      gawk, mawk, script, vi, vim, less, more, man]
+    reject_remote_prefixes: [python]
+    remote_option_reject_binaries:
+      find: [-exec, -execdir, -ok, -okdir]
+    display_fields: [host]
+    classifiers:
+      - source: remote
+        pattern: '^hostname(?: -f)?$'
+        tool: ssh_safe
+      - source: remote
+        pattern: '^ip (?:-br )?(?:a|addr|address|link|route)(?: show)?(?: dev [A-Za-z0-9_.-]+)?$'
+        tool: ssh_safe
+      - source: remote
+        pattern: '^netstat -(?:an|ant|plant|rn|i|s)$'
+        tool: ssh_safe
+      - source: remote
+        pattern: '^ping -c [1-5] (?:-W [1-5] )?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$'
+        tool: ssh_safe
+      - source: remote
+        pattern: '^grep (?:-[Einv]+ )?[A-Za-z0-9_./=+-]{1,128} /(etc|var/log|proc)/[A-Za-z0-9_./-]{1,200}$'
+        tool: ssh_safe
+      - source: remote
+        pattern: '^cat /(etc/(?:hosts|hostname|os-release|resolv.conf)|proc/(?:version|uptime|meminfo|cpuinfo))$'
+        tool: ssh_safe
+    policy_rules:
+      - match: {tool: '^ssh_safe$'}
+        action: allow
+      - match: {tool: '^ssh_execute$'}
+        action: confirm
+        reason: SSH command requires operator approval
+    fallback_tool: ssh_execute
+    ssh:
+      strict_host_key_checking: true
+      noninteractive_sudo: true
+      user_env: INFRA_SSH_USER
+      key_env: INFRA_SSH_KEY_PATH
+    env:
+      INFRA_SSH_USER: env:INFRA_SSH_USER
+      INFRA_SSH_KEY_PATH: env:INFRA_SSH_KEY_PATH
+
+  kubectl:
+    binary_path: /usr/local/bin/kubectl
+    policy_file: k8s.yaml
+    required_options:
+      context: --context
+    strip_options: [-n, --namespace]
+    reject_args:
+      - '^(?:--server|-s|--cluster|--user|--username|--password|--tls-server-name|--kubeconfig|--token|--as|--as-group|--certificate-authority|--client-certificate|--client-key|--insecure-skip-tls-verify|--raw|--proxy-url)(?:=.*)?$'
+    classifiers:
+      - pattern: '^get (?P<kind>[A-Za-z][A-Za-z0-9]*)?(?: (?P<name>[A-Za-z0-9_.-]+))?(?: .*)?$'
+        tool: resources_get
+      - pattern: '^apply(?: .*)?$'
+        tool: resources_create_or_update
+      - pattern: '^create (?P<kind>[A-Za-z][A-Za-z0-9]*)(?: (?P<name>[A-Za-z0-9_.-]+))?(?: .*)?$'
+        tool: resources_create_or_update
+      - pattern: '^delete (?P<kind>[A-Za-z][A-Za-z0-9]*) (?P<name>[A-Za-z0-9_.-]+)(?: .*)?$'
+        tool: resources_delete
+      - pattern: '^exec (?P<name>[A-Za-z0-9_.-]+)(?: .*)?$'
+        tool: pods_exec
+      - pattern: '^run (?P<name>[A-Za-z0-9_.-]+)(?: .*)?$'
+        tool: pods_run
+    env:
+      KUBECONFIG: env:INFRA_KUBECONFIG
+
+  virtctl:
+    binary_path: /usr/local/bin/virtctl
+    execution: argv
+    required_options:
+      context: --context
+    reject_args:
+      - '^(?:--server|-s|--cluster|--user|--username|--password|--tls-server-name|--kubeconfig|--token|--as|--insecure-skip-tls-verify|--proxy-url)(?:=.*)?$'
+    classifiers:
+      - pattern: '^(?P<operation>start|stop|restart|pause|unpause|console|ssh) (?P<vm>[A-Za-z0-9][A-Za-z0-9_.-]*)(?: .*)?$'
+        tool: 'virtctl_{operation}'
+      - pattern: '^port-forward (?P<vm>[A-Za-z0-9][A-Za-z0-9_.-]*)(?: .*)?$'
+        tool: virtctl_port_forward
+    policy_rules:
+      - match:
+          tool: '^virtctl_(start|stop|restart|pause|unpause|console|ssh|port_forward)$'
+        action: confirm
+        reason: Virtual machine operation requires operator approval
+    env:
+      KUBECONFIG: env:INFRA_KUBECONFIG
+
+  glab:
+    binary_path: /usr/local/bin/glab
+    policy_file: ../glab-wrapper.yaml
+    strip_options: [-R, --repo]
+    option_value_patterns:
+      - option: -R
+        pattern: '[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+'
+      - option: --repo
+        pattern: '[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+'
+    reject_args:
+      - '^(?:--token|--password|--client-secret|--private-key|--config|--hostname|--header)(?:=.*)?$'
+      - '^-H.*$'
+      - '^(?:https?://|//).*'
+    classifiers:
+      - pattern: '^(?:help|--help|-h)?$'
+        tool: glab_help
+      - pattern: '^(?:version|--version|-v)$'
+        tool: glab_version
+      - pattern: '^api (?!(?:https?:)?//)[A-Za-z0-9_/.%?=&-]+(?: .*)?$'
+        when:
+          - '(^| )(?:-X|--method)(?:=| )?(?:POST|PUT|PATCH|DELETE)( |$)'
+        tool: glab_api_write
+      - pattern: '^api (?!(?:https?:)?//)[A-Za-z0-9_/.%?=&-]+(?: .*)?$'
+        when:
+          - '(^| )(?:-f|-F)(?:\S*)|(?:^| )(?:--field|--raw-field|--input)(?:=| |$)'
+        tool: glab_api_write
+      - pattern: '^api (?!(?:https?:)?//)[A-Za-z0-9_/.%?=&-]+(?: .*)?$'
+        when:
+          - '(^| )(?:-X|--method)(?:=| )?(?:GET|HEAD)( |$)'
+        tool: glab_api_read
+      - pattern: '^api (?!(?:https?:)?//)[A-Za-z0-9_/.%?=&-]+(?: .*)?$'
+        tool: glab_api_read
+      - pattern: '^auth status(?: .*)?$'
+        tool: glab_auth_status
+      - pattern: '^(?P<group>variable) (?P<action>list|ls|get|export|set|new|create|update|delete)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+        aliases:
+          action:
+            ls: list
+            new: set
+            create: set
+            update: set
+      - pattern: '^(?P<group>schedule) (?P<action>list|create|update|delete|run)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+      - pattern: '^(?P<group>mr) (?P<action>list|view|diff|changes|approvals|create|update|close|merge|approve|reopen|checkout)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+      - pattern: '^(?P<group>issue) (?P<action>list|view|create|update|close|reopen)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+      - pattern: '^(?P<group>pipeline) (?P<action>list|view|status|run|retry|cancel)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+      - pattern: '^(?P<group>release) (?P<action>list|view|download|create|update|delete|upload)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+      - pattern: '^(?P<group>repo) (?P<action>view)(?: .*)?$'
+        tool: 'glab_{group}_{action}'
+    env:
+      GITLAB_TOKEN: env:INFRA_GITLAB_TOKEN
+      GITLAB_HOST: env:INFRA_GITLAB_HOST

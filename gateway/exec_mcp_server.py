@@ -91,7 +91,17 @@ async def run(
     try:
         executable = None
         if "INFRA_EXEC_BINARY" in env:
-            command, executable = execution_command(command, run_env)
+            profile = {
+                "execution": run_env.get("INFRA_EXEC_MODE", "argv"),
+                "sudo_prefix": run_env.get("INFRA_EXEC_SUDO_PREFIX", "sudo"),
+                "ssh": {
+                    "strict_host_key_checking": run_env.get("INFRA_EXEC_SSH_STRICT", "true") == "true",
+                    "noninteractive_sudo": run_env.get("INFRA_EXEC_SSH_NONINTERACTIVE_SUDO", "true") == "true",
+                    "user_env": run_env.get("INFRA_EXEC_SSH_USER_ENV", ""),
+                    "key_env": run_env.get("INFRA_EXEC_SSH_KEY_ENV", ""),
+                },
+            }
+            command, executable = execution_command(command, run_env, profile)
         proc = subprocess.run(
             command,
             executable=executable,
