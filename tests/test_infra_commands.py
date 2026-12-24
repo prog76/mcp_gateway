@@ -45,11 +45,14 @@ def test_policy_decisions(profiles):
 @pytest.mark.parametrize("command", [
     ["kubectl", "get", "pods"],
     ["kubectl", "--context", "test", "get", "pods", "--server=https://other"],
+    ["kubectl", "--context", "test", "get", "pods", "--cluster=other"],
     ["kubectl", "exec", "pod", "--", "--context", "test"],
     ["virtctl", "start", "vm1"],
     ["ssh", "-o", "host", "id"],
     ["ssh", "host", "bash", "-c", "id"],
     ["glab", "api", "user", "--token=secret"],
+    ["glab", "api", "https://evil.example"],
+    ["glab", "mr", "view", "-R", "https://evil.example/repo"],
 ])
 def test_invalid_commands_rejected(profiles, command):
     with pytest.raises(ValueError):

@@ -88,17 +88,33 @@ def classify(command, config):
     if binary not in BINARIES or any("\x00" in a or "\n" in a or "\r" in a for a in command):
         raise ValueError("invalid infrastructure command")
     forbidden = {
-        "kubectl": ("--server", "--kubeconfig", "--token", "--as", "--as-group",
+        "kubectl": ("--server", "-s", "--cluster", "--user", "--username", "--password",
+                    "--tls-server-name", "--kubeconfig", "--token", "--as", "--as-group",
                     "--certificate-authority", "--client-certificate", "--client-key",
                     "--insecure-skip-tls-verify", "--raw", "--proxy-url"),
-        "virtctl": ("--server", "--kubeconfig", "--token", "--as",
+        "virtctl": ("--server", "-s", "--cluster", "--user", "--username", "--password",
+                    "--tls-server-name", "--kubeconfig", "--token", "--as",
                     "--insecure-skip-tls-verify", "--proxy-url"),
         "glab": ("--token", "--password", "--client-secret", "--private-key",
                  "--config", "--hostname", "--header", "-H"),
     }
     if any(a == flag or a.startswith(flag + "=") or (flag == "-H" and a.startswith("-H"))
+           or (flag == "-s" and a.startswith("-s") and not a.startswith("--"))
            for a in args for flag in forbidden.get(binary, ())):
         raise ValueError("caller-controlled connection or credential options are prohibited")
+    if binary == "glab":
+        for i, arg in enumerate(args):
+            repo = None
+            if arg in ("-R", "--repo"):
+                if i + 1 >= len(args):
+                    raise ValueError("repository value required")
+                repo = args[i + 1]
+            elif arg.startswith("--repo="):
+                repo = arg.split("=", 1)[1]
+            elif arg.startswith("-R") and len(arg) > 2:
+                repo = arg[2:]
+            if repo is not None and not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", repo):
+                raise ValueError("repository must be a GitLab project path")
     if binary == "ssh":
         if len(args) < 2 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", args[0]):
             raise ValueError("SSH requires a host and remote command without client options")
