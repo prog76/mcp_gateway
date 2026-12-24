@@ -5,7 +5,7 @@ on:
     branches: [main, master]
     tags: ["v*"]
   pull_request:
-    branches: ["..*"]
+    branches: [main, master]
 
 env:
   PYTHON_VERSION: "3.12"
