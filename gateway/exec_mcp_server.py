@@ -19,6 +19,7 @@ Run modes:
 import os
 import subprocess
 from typing import Any, Dict, List, Optional
+from gateway.infra_commands import execution_command
 
 try:
     from fastmcp import FastMCP
@@ -79,17 +80,35 @@ async def run(
         The text stays human-friendly for agents; automation reads the
         structured dict (exposed as structured_content by mcp_call / mcp2cli).
     """
+    if not command or binary != command[0]:
+        return _exec_result({"binary": binary}, "Invalid binary identity",
+                            ok=False, error="Invalid binary identity", exit_code=None)
     env = env or {}
     run_env = os.environ.copy()
     run_env.update(env)
 
     base = {"command": command, "binary": binary}
     try:
+        executable = None
+        if "INFRA_EXEC_BINARY" in env:
+            profile = {
+                "execution": run_env.get("INFRA_EXEC_MODE", "argv"),
+                "sudo_prefix": run_env.get("INFRA_EXEC_SUDO_PREFIX", "sudo"),
+                "ssh": {
+                    "strict_host_key_checking": run_env.get("INFRA_EXEC_SSH_STRICT", "true") == "true",
+                    "noninteractive_sudo": run_env.get("INFRA_EXEC_SSH_NONINTERACTIVE_SUDO", "true") == "true",
+                    "user_env": run_env.get("INFRA_EXEC_SSH_USER_ENV", ""),
+                    "key_env": run_env.get("INFRA_EXEC_SSH_KEY_ENV", ""),
+                },
+            }
+            command, executable = execution_command(command, run_env, profile)
         proc = subprocess.run(
             command,
+            executable=executable,
             env=run_env,
             cwd=cwd,
             input=stdin,
+            stdin=subprocess.DEVNULL if stdin is None else None,
             capture_output=True,
             text=True,
             timeout=timeout,
