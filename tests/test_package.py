@@ -27,7 +27,7 @@ from gateway import policy_yaml  # noqa: E402
 from gateway import validate_policy  # noqa: E402
 def test_package_imports():
     """All core modules import cleanly."""
-    assert gateway.__version__ == "0.1.55"
+    assert gateway.__version__ == "0.1.56"
     assert gateway.policy_proxy is policy_proxy
     assert hasattr(gateway.policy_proxy, "load_all_policies")
     assert hasattr(gateway.policy_proxy, "MountedServer") or hasattr(

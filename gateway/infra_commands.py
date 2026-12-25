@@ -163,6 +163,27 @@ def execution_command(command, env, profile):
     return [*args, "--", host, shlex.join(remote)], path
 
 
+def _allowance_index(raw_profiles, raw_policy, command, tool, fields, profile, rule):
+    """Keep grants command-specific unless a profile explicitly scopes them."""
+    scope_names = profile.get("session_scope_fields")
+    if scope_names is None:
+        identity = [hashlib.sha256(raw_profiles).hexdigest(),
+                    hashlib.sha256(raw_policy).hexdigest(), command]
+    else:
+        if (not isinstance(scope_names, list) or not scope_names
+                or any(not isinstance(name, str) or name not in fields
+                       or not isinstance(fields[name], (str, bool, int))
+                       for name in scope_names)):
+            raise ValueError("invalid infrastructure session scope")
+        identity = [hashlib.sha256(raw_profiles).hexdigest(),
+                    hashlib.sha256(raw_policy).hexdigest(), command[0], tool,
+                    rule, {name: fields[name] for name in scope_names}]
+    digest = hashlib.sha256(json.dumps(
+        identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode()).hexdigest()
+    return int(digest[:15], 16)
+
+
 def resolve_rule(arguments, policy_dir, evaluate):
     """Resolve a command with only externally supplied profiles and policies."""
     import yaml
@@ -221,9 +242,7 @@ def resolve_rule(arguments, policy_dir, evaluate):
         raise ValueError("infrastructure operation denied by policy")
     rule = {key: value for key, value in rule.items()
             if key in ("action", "reason", "notify_template", "timeout")}
+    index = _allowance_index(raw_profiles, raw_policy, command, tool, fields, profile, rule)
     rule["match"] = {"tool": "^run$"}
     rule["inject"] = {"env": env}
-    digest = hashlib.sha256(json.dumps(
-        [hashlib.sha256(raw_profiles).hexdigest(), hashlib.sha256(raw_policy).hexdigest(), command],
-        separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
-    return rule, int(digest[:15], 16), fields, profile
+    return rule, index, fields, profile
