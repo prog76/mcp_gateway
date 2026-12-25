@@ -10,7 +10,7 @@ from gateway import mounted_server as mounted_server  # noqa: F401
 from gateway import policy_yaml as policy_yaml  # noqa: F401
 from gateway import validate_policy as validate_policy  # noqa: F401
 
-__version__ = "0.1.0"
+__version__ = "0.1.54"
 
 __all__ = [
     "policy_proxy",

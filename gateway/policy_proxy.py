@@ -65,6 +65,7 @@ import gateway.telegram_mcp as telegram_mcp
 _SYNTHETIC_BACKENDS = {"telegram": telegram_mcp}
 from gateway import oauth as gateway_oauth
 from gateway.policy_yaml import PolicyLoader
+from gateway import infra_commands
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("mcp-gateway")
@@ -1964,14 +1965,39 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
         # and must NOT be injected into the real arguments forwarded to the backend.
         info = _client_info.get()
         policy_kw = dict(kw)  # copy — keeps kw clean for forwarding
+        infra_index = None
+        infra_env = None
+        infra_display_command = None
+        effective_rules = rules
+        if (bc.name == "exec" and tool_name == "run"
+                and os.environ.get("INFRA_EXEC_ENABLED") == "1"):
+            command = kw.get("command") or []
+            if not command or kw.get("binary") != command[0]:
+                return "ACCESS DENIED: binary must match command[0]"
+            if infra_commands.configured(os.path.basename(command[0])):
+                try:
+                    rule, infra_index, fields, profile = infra_commands.resolve_rule(
+                        kw, POLICY_DIR, evaluate_policy_content)
+                except (ValueError, OSError, TypeError, KeyError) as exc:
+                    log.warning("Infrastructure command rejected (%s)", type(exc).__name__)
+                    return "ACCESS DENIED: invalid command, policy or execution profile"
+                infra_display_command = shlex.join(command)
+                infra_env = rule.pop("inject")["env"]
+                effective_rules = [rule]
+                policy_kw["command"] = infra_commands.redacted_command(command, tool_name, fields, profile)
+                policy_kw.pop("env", None)
+                policy_kw.pop("stdin", None)
+                policy_kw.update(fields)
         if info is not None:
             policy_kw.setdefault("clientHost", info.host)
             policy_kw.setdefault("clientIp", info.ip)
 
         tn = tool_name
-        injections = {}
+        injections = {"env": infra_env} if infra_env is not None else {}
         rule_matched = False
-        for rule_index, rule in enumerate(rules):
+        for rule_index, rule in enumerate(effective_rules):
+            if infra_index is not None:
+                rule_index = infra_index
             if matches_rule(rule, tn, policy_kw):
                 action = rule.get("action", "deny")
 
@@ -2050,6 +2076,8 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
                     # explicit args. Schema defaults + remembered session working
                     # dir go into a render COPY; kw (forwarded) is untouched.
                     render_kw = _enrich_confirm_args(bc, status, tn, policy_kw)
+                    if infra_display_command is not None:
+                        render_kw["display_command"] = infra_display_command
 
 
                     # Resolve templates for the messages
@@ -2651,6 +2679,11 @@ async def create_compound_server(compound: CompoundConfig,
             # Create handler that strips prefix and forwards to backend
             async def make_handler(original_name: str, backend_cfg, backend_rules, backend_st):
                 async def handler(**kw):
+                    # The standalone handler owns the complete infrastructure decision.
+                    if (backend_cfg.name == "exec" and original_name == "run"
+                            and os.environ.get("INFRA_EXEC_ENABLED") == "1"):
+                        return await make_policy_handler(
+                            backend_cfg, backend_rules, original_name, backend_st)(**kw)
                     # Check backend health
                     if not backend_st.healthy:
                         log.warning("Tool call %s.%s FAILED (backend unhealthy)", backend_cfg.name, original_name)
