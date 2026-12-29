@@ -138,8 +138,10 @@ def redacted_command(command, tool, fields, profile):
     return [*visible, "[arguments withheld]"]
 
 
-def format_approval_notice(classified_action, fields, profile, reason):
+def format_approval_notice(binary, classified_action, fields, profile, reason):
     """Build the mandatory, redacted approval body for an infra command."""
+    if not isinstance(binary, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", binary):
+        raise ValueError("invalid binary for approval display")
     if not isinstance(classified_action, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", classified_action):
         raise ValueError("invalid classified action for approval display")
     display_map = profile.get("approval_display", {})
@@ -164,7 +166,7 @@ def format_approval_notice(classified_action, fields, profile, reason):
             raise ValueError(f"approval display field {name!r} is not safe to display")
         details.append(f"{name}={rendered}")
 
-    return f"🔐 {classified_action} {' '.join(details)}\nReason: {reason}"
+    return f"🔐 {binary} {classified_action} {' '.join(details)}\nReason: {reason}"
 
 
 def execution_command(command, env, profile):

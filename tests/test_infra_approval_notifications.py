@@ -97,7 +97,7 @@ class InfraApprovalNotificationTests(unittest.TestCase):
         )
         self.assertEqual(captured["tool_name"], "run")  # policy identity stays unchanged
         self.assertEqual(captured["notify_text"], (
-            "🔐 glab_api_write target=projects/17/issues\n"
+            "🔐 glab glab_api_write target=projects/17/issues\n"
             "Reason: GitLab API mutation requires operator approval"
         ))
         self.assertNotIn("do-not-show", captured["notify_text"])
@@ -118,8 +118,8 @@ class InfraApprovalNotificationTests(unittest.TestCase):
         )
         self.assertEqual(action, "virtctl_stop")
         self.assertEqual(
-            infra_commands.format_approval_notice(action, fields, profile, "Approval required"),
-            "🔐 virtctl_stop context=stage vm=vm-41\nReason: Approval required",
+            infra_commands.format_approval_notice("virtctl", action, fields, profile, "Approval required"),
+            "🔐 virtctl virtctl_stop context=stage vm=vm-41\nReason: Approval required",
         )
 
     def test_kubectl_notice_uses_classified_resource_identity(self):
@@ -138,13 +138,14 @@ class InfraApprovalNotificationTests(unittest.TestCase):
         )
         self.assertEqual(action, "resources_delete")
         self.assertEqual(
-            infra_commands.format_approval_notice(action, fields, profile, "Approval required"),
-            "🔐 resources_delete context=prod kind=deployment name=shop\nReason: Approval required",
+            infra_commands.format_approval_notice("kubectl", action, fields, profile, "Approval required"),
+            "🔐 kubectl resources_delete context=prod kind=deployment name=shop\nReason: Approval required",
         )
 
     def test_configured_display_field_missing_fails_closed(self):
         with self.assertRaises(ValueError):
             infra_commands.format_approval_notice(
+                "virtctl",
                 "virtctl_stop",
                 {"vm": "vm-41"},
                 {"approval_display": {"virtctl_stop": ["context", "vm"]}},

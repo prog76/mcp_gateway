@@ -1968,6 +1968,7 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
         infra_index = None
         infra_env = None
         infra_display_command = None
+        infra_display_binary = None
         infra_display_action = None
         infra_display_fields = None
         infra_display_profile = None
@@ -1981,6 +1982,7 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
                 try:
                     rule, infra_index, fields, profile, classified_action = infra_commands.resolve_rule(
                         kw, POLICY_DIR, evaluate_policy_content)
+                    infra_display_binary = os.path.basename(profile["binary_path"])
                     infra_display_action = classified_action
                     infra_display_fields = fields
                     infra_display_profile = profile
@@ -2110,6 +2112,7 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
                     if infra_display_action is not None:
                         try:
                             notify_text = infra_commands.format_approval_notice(
+                                infra_display_binary,
                                 infra_display_action,
                                 infra_display_fields or {},
                                 infra_display_profile or {},
