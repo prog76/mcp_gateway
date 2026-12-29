@@ -138,6 +138,35 @@ def redacted_command(command, tool, fields, profile):
     return [*visible, "[arguments withheld]"]
 
 
+def format_approval_notice(classified_action, fields, profile, reason):
+    """Build the mandatory, redacted approval body for an infra command."""
+    if not isinstance(classified_action, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", classified_action):
+        raise ValueError("invalid classified action for approval display")
+    display_map = profile.get("approval_display", {})
+    if not isinstance(display_map, dict):
+        raise ValueError("approval display map is invalid")
+    names = display_map.get(classified_action)
+    if not isinstance(names, list) or not names:
+        raise ValueError("approval action has no safe display fields")
+    if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) for name in names):
+        raise ValueError("approval display fields are invalid")
+    if len(set(names)) != len(names):
+        raise ValueError("approval display fields contain duplicates")
+
+    details = []
+    for name in names:
+        value = fields.get(name)
+        if not isinstance(value, (str, int, bool)):
+            raise ValueError(f"approval display field {name!r} is missing or unsafe")
+        rendered = str(value)
+        if (not rendered or len(rendered) > 256
+                or any(ord(char) < 32 or ord(char) == 127 for char in rendered)):
+            raise ValueError(f"approval display field {name!r} is not safe to display")
+        details.append(f"{name}={rendered}")
+
+    return f"🔐 {classified_action} {' '.join(details)}\nReason: {reason}"
+
+
 def execution_command(command, env, profile):
     """Resolve a configured binary and apply the optional SSH argv adapter."""
     binary = command[0]
@@ -245,4 +274,4 @@ def resolve_rule(arguments, policy_dir, evaluate):
     index = _allowance_index(raw_profiles, raw_policy, command, tool, fields, profile, rule)
     rule["match"] = {"tool": "^run$"}
     rule["inject"] = {"env": env}
-    return rule, index, fields, profile
+    return rule, index, fields, profile, tool

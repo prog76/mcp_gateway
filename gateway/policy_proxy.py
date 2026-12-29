@@ -1968,6 +1968,9 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
         infra_index = None
         infra_env = None
         infra_display_command = None
+        infra_display_action = None
+        infra_display_fields = None
+        infra_display_profile = None
         effective_rules = rules
         if (bc.name == "exec" and tool_name == "run"
                 and os.environ.get("INFRA_EXEC_ENABLED") == "1"):
@@ -1976,8 +1979,11 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
                 return "ACCESS DENIED: binary must match command[0]"
             if infra_commands.configured(os.path.basename(command[0])):
                 try:
-                    rule, infra_index, fields, profile = infra_commands.resolve_rule(
+                    rule, infra_index, fields, profile, classified_action = infra_commands.resolve_rule(
                         kw, POLICY_DIR, evaluate_policy_content)
+                    infra_display_action = classified_action
+                    infra_display_fields = fields
+                    infra_display_profile = profile
                 except (ValueError, OSError, TypeError, KeyError) as exc:
                     log.warning("Infrastructure command rejected (%s)", type(exc).__name__)
                     return "ACCESS DENIED: invalid command, policy or execution profile"
@@ -2097,22 +2103,40 @@ def make_policy_handler(bc, rules, tool_name, status: BackendStatus):
                     approved_template = rule.get("confirm_approved",
                                                   "✅ Operator approved. Result:\n\n${result}")
 
-                    # Resolve the Telegram notification body: per-rule
-                    # notify_template wins, then the global telegram.template
-                    # from notifications.yaml; empty = default args summary.
-                    # Vars: ${tool}, ${backend}, ${reason}, ${args.*},
-                    # ${clientHost}, ${clientIp}, ${deny_reason}. Verbatim - the template IS
-                    # the message body (no auto-appended fields).
-                    notify_raw = rule.get("notify_template", "") or (
-                        _notification_config.telegram_template
-                        if _notification_config else ""
-                    ) or ""
-                    notify_text = (
-                        resolve_template(
-                            notify_raw, tn,
-                            {**render_kw, "reason": reason, "backend": bc.name},
-                        ) if notify_raw else ""
-                    )
+                    # Infrastructure wrappers keep `run` as the policy identity,
+                    # but approval notices must use the classified action and only
+                    # profile-allowlisted parsed fields. A per-rule/global template
+                    # cannot replace that mandatory review header.
+                    if infra_display_action is not None:
+                        try:
+                            notify_text = infra_commands.format_approval_notice(
+                                infra_display_action,
+                                infra_display_fields or {},
+                                infra_display_profile or {},
+                                reason,
+                            )
+                        except (TypeError, ValueError) as exc:
+                            _pending_requests.pop(request_id, None)
+                            log.warning(
+                                "Infrastructure approval notice unavailable (%s)",
+                                type(exc).__name__,
+                            )
+                            return _error_result(
+                                "ACCESS DENIED: no safe action/target display is configured"
+                            )
+                    else:
+                        # For ordinary MCP tools, per-rule templates continue to
+                        # replace the global fallback as before.
+                        notify_raw = rule.get("notify_template", "") or (
+                            _notification_config.telegram_template
+                            if _notification_config else ""
+                        ) or ""
+                        notify_text = (
+                            resolve_template(
+                                notify_raw, tn,
+                                {**render_kw, "reason": reason, "backend": bc.name},
+                            ) if notify_raw else ""
+                        )
 
                     # Get timeout from rule or global config
                     timeout = rule.get("timeout")
