@@ -2994,6 +2994,7 @@ async def approve_endpoint(request: Request) -> JSONResponse:
         "ssh": os.path.join(POLICY_DIR, "ssh.yaml"),
         "scp": os.path.join(POLICY_DIR, "scp.yaml"),
         "glab": "/etc/mcp-gateways/glab-wrapper.yaml",
+        "gh": "/etc/mcp-gateways/gh-wrapper.yaml",
     }
     policy_path = wrapper_policy_paths.get(policy_id)
     if not policy_path:
